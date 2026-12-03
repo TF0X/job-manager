@@ -1,6 +1,6 @@
 # Job Manager ✳
 
-A personal job-hunting dashboard that runs entirely as a static site. Built with vanilla HTML, CSS, and JavaScript, and designed for GitHub Pages. No server, database, token, login, API key, build pipeline, or backend required.
+A personal job-hunting dashboard that runs entirely as a static site. Built with vanilla HTML, CSS, and JavaScript, and designed for GitHub Pages. No server, database, or build pipeline required. Private Sheets access uses a browser-only Google OAuth token.
 
 ## What it shows
 
@@ -63,3 +63,11 @@ The static site reads `Fresh Jobs` directly from the workbook's read-only CSV ex
 If that endpoint cannot be fetched anonymously (privacy settings, cross-origin restrictions, or an unpublished sheet), the site uses the included `data/jobs.csv` snapshot. The UI displays the source in its header. The Google Sheets URL is hardcoded in `config.js`.
 
 **Security:** This Google Sheets file also contains personal `Application Tracker` data. Do not make the whole workbook public to make the Fresh Jobs feed work; sharing an entire spreadsheet publicly may expose its other tabs. For a truly public live feed, copy only sanitized jobs into a separate public spreadsheet or publish just the safe data to a standalone CSV. Applications are local-only CSV imports.
+
+## Google sign-in setup
+
+Create a Google Cloud project and enable the **Google Sheets API**. Configure an OAuth consent screen and add your Google account as a test user if the app is in testing mode. Create an **OAuth client ID** of type **Web application**. Add `https://tf0x.github.io` to Authorized JavaScript origins (and your local origin, such as `http://localhost:8000`, for development). Copy its client ID to `googleClientId` in `config.js`. The client ID is public; never commit a client secret.
+
+The sign-in button requests only `spreadsheets.readonly`. The access token stays in memory and expires; sign in again after reloading. The app reads the five tabs named in `sheetTabs` through the Sheets API. The signed-in Google account must have access to the workbook. Signing out revokes the token. Existing browser data remains until you clear site data; the optional Remember setting stores it unencrypted. Public jobs still use the existing CSV feed and fallback.
+
+Google sign-in protects access to private Sheets API data; it does not make this public GitHub Pages site itself private. Avoid publishing private data files in the repository.
