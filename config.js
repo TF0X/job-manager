@@ -4,5 +4,5 @@
 window.CLOUD_RADAR_CONFIG = Object.freeze({
   csvUrl: './data/jobs.csv',
   fallbackCsvUrl: './data/jobs.csv',
-  githubUrl: '' // Set to your new public repository URL after publishing.
+  githubUrl: 'https://github.com/TF0X/job-manager'
 });
