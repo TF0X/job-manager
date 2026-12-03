@@ -1,78 +1,55 @@
-# Cloud Role Radar
+# Job Manager ✳
 
-A fast, simple, **static and read-only public dashboard** for DevOps, Cloud, SRE, and Platform Engineering opportunities. No account, database, backend, build framework, npm packages, secrets, cookies, or login required.
+A personal job-hunting dashboard that runs entirely as a static site. Built with vanilla HTML, CSS, and JavaScript, and designed for GitHub Pages. No server, database, token, login, API key, build pipeline, or backend required.
 
-## Features
+## What it shows
 
-- Responsive role cards, full-text search, keyboard shortcut `/`, sorting by score or company.
-- Quick filters for **AWS**, **Azure**, **Remote**, **Healthcare & biotech**.
-- Live metrics calculated from the CSV (nothing hardcoded in the stats).
-- Direct link to the employer/ATS listing, CSV download and transparent source caveats.
-- Client-side RFC-4180 CSV parser. Data values are rendered as **text nodes** to prevent HTML injection.
-- Works on GitHub Pages or any standard static web host.
-- Public feed excludes all private Gmail, salary, recruiter, applicant, phone, interview and application status data.
+- **Overview:** open job leads, tracked recruitment cases, interview indicators, offers, actionable follow-ups, estimated fit scores and a multicloud market chart.
+- **Job explorer:** search AWS, Azure, cloud infrastructure, DevOps, SRE, Terraform and Kubernetes roles; filter remote/healthcare, sort by match and open original links.
+- **Applications:** import your own application history from Google Sheets, search/filter status, manually add phone-screen and recruitment cases, edit/delete local cases, and export updated CSV.
+- **Startup radar:** company, funding, role, hiring evidence and links from the Startup Radar sheet.
+- **Referral radar:** leads, people, contacted status and related roles from the Referral Radar sheet.
+- **Activity & logs:** run outcomes, new record counts and history from Run Logs.
 
-## Local preview
+## Privacy: very important
+
+**This GitHub repository is PUBLIC. Never commit your private Application Tracker, Gmail messages, phone logs, or personal exports.** Only `data/jobs.csv` is committed and publicly accessible. The site has no authentication, so anyone could read any file you upload to the repo.
+
+Personal files are imported through the browser's file picker and parsed entirely on your own device. They are not sent to GitHub or a service. This site does not make requests to your private Google Sheet. The **Remember on this device** checkbox is optional: when selected, private data is saved **unencrypted** to this browser's `localStorage`; otherwise it is kept within the current browser session using `sessionStorage`. Do not enable saving on shared devices. You can delete your data through browser site-data controls.
+
+**Important:** Local changes do not update Google Sheets. Export updated applications to CSV if you want a portable backup. Browser storage can be lost by clearing site data or switching devices.
+
+## Import personal data from Google Sheets
+
+1. Open the private **Job Hunting Database** Google Sheet.
+2. Switch to **Application Tracker** (or **Startup Radar**, **Referral Radar**, **Run Logs**).
+3. Use **File → Download → Comma-separated values (.csv)**. This exports just the current tab.
+4. On your site click **Import CSV** and choose the matching destination.
+5. Repeat for other tabs; data is maintained in your browser only.
+
+Imports match columns by header name, merge application records by Application ID and jobs by apply URL, and support manually entered recruiter phone calls. Importing Startup / Referral / Run Logs replaces each of those local datasets.
+
+The Application Tracker expects at least `Company`, `Role`, and `Status` columns, matching the existing Google Sheet.
+
+## Public listing feed
+
+`data/jobs.csv` is a sanitized, read-only public snapshot of the Fresh Jobs tab. The default config uses the relative URL `./data/jobs.csv` so it works under `https://tf0x.github.io/job-manager/`.
+
+To update the public listings, export **Fresh Jobs** CSV, review and remove any private fields, then replace `data/jobs.csv` in the repo and commit. The user-facing dashboard will reload it on the next page load. The default 16 job leads were discovered on 3 Dec 2026; live employer vacancies and post dates are **not guaranteed**.
+
+## Development
 
 ```bash
-python3 -m http.server 8080
-# Open http://localhost:8080
+python3 -m http.server 8000
+# open http://localhost:8000
 ```
 
-Opening `index.html` directly as a `file://` URL will not load CSV in some browsers due to browser security policies. Use a local HTTP server.
+## GitHub Pages deployment
 
-## Publish as a new GitHub repository
+The workflow at `.github/workflows/pages.yml` uploads the static repository. In GitHub **Settings → Pages → Build and deployment → Source**, choose **GitHub Actions**. If GitHub Pages has not been enabled, the `actions/configure-pages` step may fail until you set the source. The target site URL is `https://tf0x.github.io/job-manager/` after a successful deployment.
 
-1. Create a **public** repository on GitHub, e.g. `cloud-role-radar`. Don't add a separate README or `.gitignore` to the empty remote.
-2. From this directory run:
+## Source of truth
 
-```bash
-git remote add origin https://github.com/YOUR-USERNAME/cloud-role-radar.git
-git push -u origin main
-```
+The private Google Sheet is still the source of truth for your application tracking. This site deliberately does **not** claim automatic sync to private Apps/Sheets or modify your Google Sheet. Real-time private sync would need authentication and a secure backend or a local-only Google OAuth integration, not a public CSV URL.
 
-3. Go to GitHub repository **Settings → Pages → Build and deployment → Source: GitHub Actions**. The included workflow deploys the site on each push.
-4. Your public URL will be `https://YOUR-USERNAME.github.io/cloud-role-radar/` after the workflow completes.
-5. Update `githubUrl` in `config.js` with the repository URL and commit it.
-
-> This bundle is an initialized local Git repository. If you downloaded it as a zip, the repository history may not be retained in some unzip workflows; in that case run `git init -b main && git add . && git commit -m "Initial static job dashboard"` before adding `origin`.
-
-## Public read-only CSV (important)
-
-**Default:** `data/jobs.csv` is committed as part of the public repo. The website reads it using `fetch('./data/jobs.csv')`. Visitors can download/read the file, but **cannot change it** without GitHub repository write permissions. This is the lowest-risk and cheapest setup.
-
-### Update the CSV
-
-Replace `data/jobs.csv` with an updated, **sanitized public export** and commit the change. GitHub Actions redeploys the site automatically. Do not publish your source Google Sheet directly: it also contains a private Application Tracker, recruiter correspondence, and other sensitive fields.
-
-Required CSV columns (exact spelling):
-
-```csv
-company,role,experience,skills,industry,location,work_mode,healthcare,score,apply_url,discovered_at,verification
-```
-
-Optional public Google Sheets feed:
-
-1. Create a **new separate spreadsheet** with **only** those 12 public columns. Never share the original seven-tab private tracker.
-2. Publish **only that sanitized public sheet** to the web as **CSV**, and copy its public CSV URL. Publication makes its contents available to anyone with the link; readers still cannot edit.
-3. Replace `csvUrl` in `config.js` with that public CSV URL. Keep `fallbackCsvUrl` as `./data/jobs.csv`.
-4. Google Sheets endpoints may reject cross-origin browser requests depending on the endpoint and published permissions. If the browser can't fetch the URL, the site uses the committed CSV snapshot instead. For a production-grade auto-sync, run a GitHub Action to download the public CSV and commit a sanitized snapshot; do **not** put Google credentials in browser JS.
-
-## Data sourcing
-
-The initial 16 records were taken from the **Fresh Jobs** tab of the private Job Hunting Database on Dec 3, 2026. Source links in the initial dataset point to company-hosted ATS job URLs. **Discovery date is not a job posting date.** The source was indexed, but every listing's current open status was not independently rechecked. A score is an editorial fit heuristic, not a hiring probability.
-
-This is a **public jobs directory**, not a public personal application dashboard. Application outcomes and recruiter messages remain private.
-
-## Deployment checklist
-
-- [ ] Public GitHub repository created and pushed.
-- [ ] Pages source changed to GitHub Actions.
-- [ ] Repository URL set in `config.js`.
-- [ ] Site URL verified in mobile and desktop browsers.
-- [ ] Confirm only sanitized records appear in `data/jobs.csv`.
-- [ ] Refresh records regularly; expired job links can persist until next verification.
-
-## License
-
-MIT, see `LICENSE`.
+License: MIT.
