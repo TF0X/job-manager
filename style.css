@@ -80,3 +80,10 @@ body{overflow-x:hidden;line-height:1.5}
  .data-table td,.data-table th{padding:13px 14px}
  .footer{padding-bottom:20px}
 }
+
+/* Live read-only sheet sync */
+.sync-banner{margin-bottom:20px;border:1px solid #e4c88e;background:#fff9e9;color:#755826;padding:14px 18px;border-radius:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:12px}
+.sync-banner[hidden]{display:none!important}.sync-banner strong{font-weight:800}.sync-banner span{flex:1;min-width:220px;overflow-wrap:anywhere}.sync-banner a{color:#71511d;font-weight:700}
+#sync-button{white-space:nowrap}.sidebar .btn-side{text-align:center;text-decoration:none;display:block}
+.topbar .top-actions{min-width:0}.privacy-indicator{max-width:245px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:600px){.topbar{min-width:0}.top-actions{min-width:0}.top-actions #sync-button{font-size:11px;padding:9px 11px}.sync-banner{align-items:flex-start;flex-direction:column}.content{min-width:0}.chart-grid,.overview-bottom{min-width:0}}
