@@ -5,6 +5,8 @@
   const config = window.JOB_MANAGER_CONFIG || {};
   const KEY = 'job-manager.private.v2';
   const SESSION = 'job-manager.session.v2';
+  let syncErrors = [];
+  let syncing = false;
   const state = { jobs: [], applications: [], startups: [], referrals: [], activity: [], view: 'overview', persist: false };
   const titles = { overview: 'Overview', jobs: 'Job explorer', applications: 'Applications', startups: 'Startup radar', referrals: 'Referral radar', activity: 'Activity & logs' };
   const schemas = {
@@ -121,7 +123,7 @@
     const offers = apps.filter(x => /offer/i.test(x.status || '')).length;
     const interviews = apps.filter(isInterview).length;
     const attention = apps.filter(needsAttention);
-    $('#overview-stats').innerHTML = tile('TRACKED JOB LEADS', jobs.length, 'Discoveries from your CSV feed', '↗', true) + tile('RECRUITMENT CASES', apps.length, 'Applications and recruiter contacts', '▤') + tile('INTERVIEW SIGNALS', interviews, 'Cases with interview activity', '◉') + tile('OFFERS RECEIVED', offers, 'Based on imported statuses', '✳');
+    $('#overview-stats').innerHTML = tile('TRACKED JOB LEADS', jobs.length, 'Live sheet job discoveries', '↗', true) + tile('RECRUITMENT CASES', apps.length, 'Applications and recruiter contacts', '▤') + tile('INTERVIEW SIGNALS', interviews, 'Cases with interview activity', '◉') + tile('OFFERS RECEIVED', offers, 'From application history', '✳');
     const stageGroups = [
       ['Offers', apps.filter(x => /offer/i.test(x.status || '')).length, 'dark'],
       ['Interview stage', apps.filter(x => /interview|screen/i.test(x.status || '')).length, ''],
@@ -130,7 +132,7 @@
       ['Closed / not selected', apps.filter(x => /reject|closed|mismatch|no matching/i.test(x.status || '')).length, '']
     ];
     const biggest = Math.max(1, ...stageGroups.map(x => x[1]));
-    $('#stage-chart').innerHTML = apps.length ? stageGroups.map(([name, count, color]) => `<div class="bar-line"><span class="bar-label">${name}</span><div class="bar-track"><div class="bar-fill ${color}" style="width:${Math.max(0, count / biggest * 100)}%"></div></div><span class="bar-count">${count}</span></div>`).join('') : emptyMini('Import your Application Tracker CSV to see your pipeline stages.');
+    $('#stage-chart').innerHTML = apps.length ? stageGroups.map(([name, count, color]) => `<div class="bar-line"><span class="bar-label">${name}</span><div class="bar-track"><div class="bar-fill ${color}" style="width:${Math.max(0, count / biggest * 100)}%"></div></div><span class="bar-count">${count}</span></div>`).join('') : emptyMini('Application history is loading or the sheet is not publicly readable.');
     const awsOnly = jobs.filter(x => hasCloud(x, 'aws') && !hasCloud(x, 'azure')).length;
     const both = jobs.filter(x => hasCloud(x, 'aws') && hasCloud(x, 'azure')).length;
     const azureOnly = jobs.filter(x => hasCloud(x, 'azure') && !hasCloud(x, 'aws')).length;
@@ -141,11 +143,11 @@
     const gradient = slice.map((n, i) => { const start = last; last += n / total * 100; return `${colors[i]} ${start}% ${last}%`; }).join(',');
     $('#cloud-chart').innerHTML = `<div class="donut-layout"><div class="donut" style="background:conic-gradient(${gradient})"><div class="donut-hole"><strong>${jobs.length}</strong><small>job leads</small></div></div><div class="legend">${[['AWS only', awsOnly], ['Azure only', azureOnly], ['Multi-cloud', both], ['Other / unknown', other]].map(([k, n], i) => `<div class="legend-item"><span class="legend-color" style="background:${colors[i]}"></span>${k}<strong>${n}</strong></div>`).join('')}</div></div>`;
     $('#welcome-strip').style.display = apps.length ? 'none' : 'flex';
-    $('#action-list').innerHTML = attention.length ? attention.slice(0, 5).map(a => `<div class="list-entry"><span class="entry-icon">${safeText(initials(a.company))}</span><span class="entry-main"><strong>${safeText(a.company)}</strong><small>${safeText(a.next_action || a.role)}</small></span>${statusPill(a.status)}</div>`).join('') : emptyMini(apps.length ? 'No actionable follow-ups detected in the imported records.' : 'Private applications will appear here after import.');
-    $('#featured-jobs').innerHTML = jobs.length ? [...jobs].sort((a,b) => Number(b.score||0)-Number(a.score||0)).slice(0, 5).map(j => `<div class="list-entry"><span class="entry-icon">${safeText(initials(j.company))}</span><span class="entry-main"><strong>${safeText(j.role)}</strong><small>${safeText(j.company)} · ${safeText(j.location)}</small></span><span class="entry-side">${safeText(j.score || '?')}/100</span></div>`).join('') : emptyMini('Import your public job leads CSV.');
+    $('#action-list').innerHTML = attention.length ? attention.slice(0, 5).map(a => `<div class="list-entry"><span class="entry-icon">${safeText(initials(a.company))}</span><span class="entry-main"><strong>${safeText(a.company)}</strong><small>${safeText(a.next_action || a.role)}</small></span>${statusPill(a.status)}</div>`).join('') : emptyMini(apps.length ? 'No actionable follow-ups detected.' : 'Application history has not loaded. Check data connection.');
+    $('#featured-jobs').innerHTML = jobs.length ? [...jobs].sort((a,b) => Number(b.score||0)-Number(a.score||0)).slice(0, 5).map(j => `<div class="list-entry"><span class="entry-icon">${safeText(initials(j.company))}</span><span class="entry-main"><strong>${safeText(j.role)}</strong><small>${safeText(j.company)} · ${safeText(j.location)}</small></span><span class="entry-side">${safeText(j.score || '?')}/100</span></div>`).join('') : emptyMini('Job feed is unavailable.');
   }
   function emptyMini(str) { return `<div class="empty-mini">${safeText(str)}</div>`; }
-  function emptyDataset(name) { return `<div class="empty-data"><div class="empty-icon">✳</div><strong>No ${safeText(name)} imported yet</strong><p>Export the matching tab as a CSV from your private Google Sheet and import it here. The site does not upload your file anywhere.</p><button class="btn btn-primary" data-open-import>↑ Import CSV</button></div>`; }
+  function emptyDataset(name) { return `<div class="empty-data"><div class="empty-icon">◌</div><strong>No ${safeText(name)} loaded</strong><p>The linked Google Sheets tab may be empty or not accessible anonymously.</p><button class="btn btn-primary" data-refresh>↻ Retry connection</button></div>`; }
   function renderJobs() {
     const jobs = state.jobs, remote = jobs.filter(isRemote).length, health = jobs.filter(isHealthcare).length;
     $('#job-stats').innerHTML = smallTile('TOTAL JOB LEADS', jobs.length) + smallTile('AWS ROLES', jobs.filter(j => hasCloud(j, 'aws')).length) + smallTile('AZURE ROLES', jobs.filter(j => hasCloud(j, 'azure')).length) + smallTile('REMOTE / HEALTHCARE', `${remote} / ${health}`);
@@ -185,7 +187,7 @@
     const arr=state.startups;
     $('#startup-stats').innerHTML=smallTile('STARTUPS TRACKED',arr.length)+smallTile('HEALTHCARE / MEDTECH',arr.filter(isHealthcare).length)+smallTile('FUNDING SIGNALS',arr.filter(x=>x.funding_round||x.funding_date).length)+smallTile('DIRECT JOB LINKS',arr.filter(x=>safeUrl(x.apply_url)).length);
     const q=$('#startups-search').value.trim().toLowerCase();const list=arr.filter(x=>!q||Object.values(x).join(' ').toLowerCase().includes(q));
-    $('#startups-list').innerHTML=list.length?list.map(x=>`<article class="detail-item"><div class="detail-head"><div><h3>${safeText(x.company)}</h3><p>${safeText(x.sector||'Sector not specified')} · ${safeText(x.role||'Role unverified')}</p></div>${x.match_score||x.score?`<span class="status-pill good">${safeText(x.match_score||x.score)}/100 fit</span>`:''}</div><div class="detail-meta">${[x.funding_round,x.funding_date,x.experience,x.healthcare].filter(Boolean).map(t=>`<span class="tag">${safeText(t)}</span>`).join('')}</div><p>${safeText(x.hiring_evidence||x.verification||'Hiring evidence not provided')}</p><div class="detail-foot"><span class="table-secondary">Source information from your imported sheet</span>${safeUrl(x.apply_url||x.source_url)?`<a class="apply-link" href="${safeText(safeUrl(x.apply_url||x.source_url))}" target="_blank" rel="noopener noreferrer">View source ↗</a>`:''}</div></article>`).join(''):emptyDataset('startup leads');
+    $('#startups-list').innerHTML=list.length?list.map(x=>`<article class="detail-item"><div class="detail-head"><div><h3>${safeText(x.company)}</h3><p>${safeText(x.sector||'Sector not specified')} · ${safeText(x.role||'Role unverified')}</p></div>${x.match_score||x.score?`<span class="status-pill good">${safeText(x.match_score||x.score)}/100 fit</span>`:''}</div><div class="detail-meta">${[x.funding_round,x.funding_date,x.experience,x.healthcare].filter(Boolean).map(t=>`<span class="tag">${safeText(t)}</span>`).join('')}</div><p>${safeText(x.hiring_evidence||x.verification||'Hiring evidence not provided')}</p><div class="detail-foot"><span class="table-secondary">Source information from Google Sheets</span>${safeUrl(x.apply_url||x.source_url)?`<a class="apply-link" href="${safeText(safeUrl(x.apply_url||x.source_url))}" target="_blank" rel="noopener noreferrer">View source ↗</a>`:''}</div></article>`).join(''):emptyDataset('startup leads');
   }
   function renderReferrals() {
     const arr=state.referrals;
@@ -195,7 +197,7 @@
   }
   function renderActivity() {
     const arr=state.activity;
-    $('#activity-stats').innerHTML=smallTile('RUNS IMPORTED',arr.length)+smallTile('COMPLETED',arr.filter(x=>/completed|success/i.test(x.status||'')).length)+smallTile('FAILED',arr.filter(x=>/fail|error/i.test(x.status||'')).length)+smallTile('RECORDS DISCOVERED',arr.reduce((s,x)=>s+(Number(x.new_records)||0),0));
+    $('#activity-stats').innerHTML=smallTile('RECORDED RUNS',arr.length)+smallTile('COMPLETED',arr.filter(x=>/completed|success/i.test(x.status||'')).length)+smallTile('FAILED',arr.filter(x=>/fail|error/i.test(x.status||'')).length)+smallTile('RECORDS DISCOVERED',arr.reduce((s,x)=>s+(Number(x.new_records)||0),0));
     $('#activity-list').innerHTML=arr.length?[...arr].reverse().map(x=>`<tr><td>${safeText(fmt(x.run_time))}</td><td><span class="table-primary">${safeText(x.task||'—')}</span></td><td>${statusPill(x.status)}</td><td>${safeText(x.new_records||'0')}</td><td><span class="action-text">${safeText(x.notes||x.errors||'—')}</span></td></tr>`).join(''):`<tr><td colspan="5">${emptyDataset('run logs')}</td></tr>`;
   }
   function render() {
@@ -244,19 +246,20 @@
       obj.application_id=`manual-${Date.now()}`;obj.last_checked=new Date().toISOString().slice(0,10);
       state.applications.push(obj);
     }
-    save();$('#application-dialog').close();render();notice('Application saved in this browser');
+    save();$('#application-dialog').close();render();notice('Saved locally only. Update the Google Sheet to sync across devices.');
   }
   function attach() {
     $$('.nav-link,[data-view]').forEach(b=>b.addEventListener('click',e=>{e.preventDefault();view(b.dataset.view);}));
     $$('[data-goto]').forEach(b=>b.addEventListener('click',()=>view(b.dataset.goto)));
     $('#menu-toggle').addEventListener('click',()=>$('#sidebar').classList.toggle('open'));
-    [['#import-sidebar','applications'],['#import-top','applications'],['#welcome-import','applications'],['#import-applications','applications'],['#import-startups','startups'],['#import-referrals','referrals'],['#import-logs','activity']].forEach(([id,section])=>$(id).addEventListener('click',()=>openImport(section)));
     document.addEventListener('click',e=>{
       const importBtn=e.target.closest('[data-open-import]');if(importBtn)openImport(state.view==='overview'?'applications':state.view);
+      if(e.target.closest('[data-refresh]'))syncSheets();
       const edit=e.target.closest('[data-edit-index]');if(edit)openApplication(Number(edit.dataset.editIndex));
       const del=e.target.closest('[data-delete-index]');if(del){const index=Number(del.dataset.deleteIndex);const a=state.applications[index];if(a&&confirm(`Delete ${a.company}'s local application record? This does not change Google Sheets.`)){state.applications.splice(index,1);save();render();notice('Local application deleted');}}
       if(e.target.closest('[data-close-dialog]'))e.target.closest('dialog').close();
     });
+    $('#sync-button').addEventListener('click',syncSheets);
     $('#csv-file').addEventListener('change',e=>$('#file-label').textContent=e.target.files[0]?.name||'Select a .csv export from Google Sheets');
     $('#import-form').addEventListener('submit',handleImport);
     $('#add-application').addEventListener('click',()=>openApplication());
@@ -272,36 +275,66 @@
     });
     window.addEventListener('hashchange',()=>{const x=location.hash.slice(1);if(titles[x])view(x);});
   }
+  async function fetchSheet(dataset, url) {
+    const response = await fetch(url, { cache: 'no-store', redirect: 'follow' });
+    if (!response.ok) throw Error(`HTTP ${response.status}`);
+    const body = await response.text();
+    if (/^\s*<!doctype html|^\s*<html/i.test(body)) throw Error('Google returned an HTML sign-in page instead of CSV');
+    const rows = parseCSV(body);
+    const required = schemas[dataset];
+    if (!rows.length) return [];
+    if (!required.every(k => k in rows[0])) throw Error('Unexpected columns or Google login response');
+    return rows.filter(x => Object.values(x).some(v => v));
+  }
+  function mergeApplications(sheetRows) {
+    // Keep phone calls/manually entered records that only exist in this browser.
+    const localManual = state.applications.filter(a => String(a.application_id || '').startsWith('manual-'));
+    const ids = new Set(sheetRows.map(a => a.application_id).filter(Boolean));
+    return [...sheetRows, ...localManual.filter(a => !ids.has(a.application_id))];
+  }
+  async function syncSheets() {
+    if (syncing) return;
+    syncing = true;
+    const button = $('#sync-button');
+    button.disabled = true; button.textContent = '◌ Syncing…';
+    const indicator = $('#feed-indicator');
+    indicator.textContent = 'Syncing Google Sheets';
+    const sections = ['jobs','applications','startups','referrals','activity'];
+    const sources = config.sources || {};
+    const responses = await Promise.allSettled(sections.map(async key => ({ key, rows: await fetchSheet(key, sources[key]) })));
+    const errors = []; let loaded = 0;
+    for (let i = 0; i < responses.length; i++) {
+      const result = responses[i], key = sections[i];
+      if (result.status === 'fulfilled') {
+        const rows = result.value.rows;
+        state[key] = key === 'applications' ? mergeApplications(rows) : rows;
+        loaded++;
+      } else {
+        errors.push(key + ': ' + (result.reason?.message || 'unavailable'));
+        if (key === 'jobs' && !state.jobs.length) {
+          try { state.jobs = await fetchSheet('jobs', config.fallbackJobsCsv || './data/jobs.csv'); }
+          catch(e) { errors.push('Backup jobs: ' + e.message); }
+        }
+      }
+    }
+    syncErrors = errors;
+    indicator.textContent = errors.length ? `${loaded}/5 live · ${errors.length} blocked` : 'All 5 tabs · Live';
+    indicator.title = errors.length ? errors.join('\n') : 'Read-only Google Sheets data loaded';
+    $('#sync-banner').hidden = !errors.length;
+    $('#sync-banner-text').textContent = errors.length
+      ? `Some tabs could not load (${errors.join(' · ')}). Google Sheets must allow anonymous read access; a URL alone does not grant it.`
+      : 'All five Google Sheets tabs updated.';
+    button.disabled = false; button.textContent = '↻ Refresh data';
+    syncing = false;
+    render();
+    if (loaded) notice(`Updated ${loaded} Google Sheets tabs`);
+  }
   async function initialize() {
     hydrate();attach();
     $('#today-label').textContent=new Date().toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short',year:'numeric'});
     if(config.githubUrl)$('#github-link').href=config.githubUrl;
-    const savedJobs = state.jobs.length > 0;
-    let loaded = false;
-    const sources = [
-      [config.publicJobsCsv, 'Google Sheets · live'],
-      [config.fallbackJobsCsv || './data/jobs.csv', 'GitHub CSV · snapshot']
-    ].filter(([url]) => !!url);
-    for (const [url, label] of sources) {
-      try {
-        const response = await fetch(url, { cache: 'no-store' });
-        if (!response.ok) throw Error(`CSV HTTP ${response.status}`);
-        const publicJobs = parseCSV(await response.text());
-        if (!publicJobs.length || !publicJobs[0].company || !publicJobs[0].role) throw Error('Unexpected CSV columns');
-        if (!savedJobs) state.jobs = publicJobs;
-        else {
-          const map = new Map(publicJobs.map(j => [(j.apply_url || `${j.company}|${j.role}`).toLowerCase(), j]));
-          for (const j of state.jobs) map.set((j.apply_url || `${j.company}|${j.role}`).toLowerCase(), j);
-          state.jobs = [...map.values()];
-        }
-        const indicator = $('#feed-indicator');
-        if (indicator) { indicator.textContent = label; indicator.title = 'Read-only job listing source'; }
-        loaded = true;
-        break;
-      } catch (error) { console.warn(`Unable to load ${label}`, error); }
-    }
-    if (!loaded) notice('Public feed unavailable. Import a job CSV to load listings.');
     view(titles[location.hash.slice(1)] ? location.hash.slice(1) : 'overview');
+    await syncSheets();
   }
   initialize();
 })();
