@@ -1,90 +1,294 @@
 (() => {
   'use strict';
-  const $ = s => document.querySelector(s);
-  const state = { all: [], query: '', filter: 'all', sort: 'score' };
-  const el = { grid: $('#job-grid'), count: $('#result-count'), status: $('#dataset-status'), empty: $('#empty-state') };
-  const config = window.CLOUD_RADAR_CONFIG || {};
-  if (config.githubUrl) $('#repo-link').href = config.githubUrl;
-
-  // Small RFC-4180-compatible parser. No dependency, CDN, build step or cookie required.
-  function parseCSV(text) {
-    text = text.replace(/^\uFEFF/, '');
-    const rows = []; let row = [], value = '', inQuotes = false;
+  const $ = (s, scope = document) => scope.querySelector(s);
+  const $$ = (s, scope = document) => [...scope.querySelectorAll(s)];
+  const config = window.JOB_MANAGER_CONFIG || {};
+  const KEY = 'job-manager.private.v2';
+  const SESSION = 'job-manager.session.v2';
+  const state = { jobs: [], applications: [], startups: [], referrals: [], activity: [], view: 'overview', persist: false };
+  const titles = { overview: 'Overview', jobs: 'Job explorer', applications: 'Applications', startups: 'Startup radar', referrals: 'Referral radar', activity: 'Activity & logs' };
+  const schemas = {
+    applications: ['company', 'role', 'status'],
+    jobs: ['company', 'role'],
+    startups: ['company', 'role'],
+    referrals: ['company', 'role'],
+    activity: ['task', 'status']
+  };
+  const alias = {
+    'application_id': 'application_id', 'applied_at': 'applied_at', 'application_method': 'application_method',
+    'last_recruiter_email_at': 'last_recruiter_email_at', 'next_action': 'next_action',
+    'follow-up_due': 'follow_up_due', 'follow_up_due': 'follow_up_due', 'apply_url': 'apply_url',
+    'remote_policy': 'work_mode', 'work_mode': 'work_mode', 'healthcare_relevance': 'healthcare',
+    'match_score': 'score', 'discovered_at': 'discovered_at', 'run_time': 'run_time',
+    'new_records': 'new_records', 'source_range': 'source_range', 'potential_referrer': 'potential_referrer',
+    'funding_round': 'funding_round', 'funding_date': 'funding_date', 'funding_source': 'funding_source',
+    'hiring_evidence': 'hiring_evidence', 'referral_channel': 'referral_channel', 'public_profile_url': 'public_profile_url'
+  };
+  const safeText = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const safeUrl = v => { try { let u = new URL(String(v || '')); return ['https:', 'http:'].includes(u.protocol) ? u.href : ''; } catch { return ''; } };
+  const normKey = x => alias[x] || x;
+  const keyFromHeader = x => normKey(String(x || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''));
+  const fmt = x => String(x || '').match(/^\d{4}-\d\d-\d\d$/) ? new Date(`${x}T12:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : (x || '—');
+  const initials = s => String(s || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(x => x[0].toUpperCase()).join('');
+  const nonempty = s => String(s ?? '').trim();
+  const notice = msg => { const t = $('#toast'); t.textContent = msg; t.classList.add('visible'); clearTimeout(notice.timer); notice.timer = setTimeout(() => t.classList.remove('visible'), 3300); };
+  function parseCSV(input) {
+    const text = String(input).replace(/^\uFEFF/, '');
+    const rows = []; let row = [], val = '', quoted = false;
     for (let i = 0; i < text.length; i++) {
-      const ch = text[i];
-      if (inQuotes) {
-        if (ch === '"' && text[i+1] === '"') { value += '"'; i++; }
-        else if (ch === '"') inQuotes = false;
-        else value += ch;
-      } else if (ch === '"') inQuotes = true;
-      else if (ch === ',') { row.push(value); value = ''; }
-      else if (ch === '\n' || ch === '\r') {
-        if (ch === '\r' && text[i+1] === '\n') i++;
-        row.push(value); value = '';
-        if (row.some(v => v !== '')) rows.push(row);
+      const c = text[i];
+      if (quoted) {
+        if (c === '"' && text[i + 1] === '"') { val += '"'; i++; }
+        else if (c === '"') quoted = false;
+        else val += c;
+      } else if (c === '"') quoted = true;
+      else if (c === ',') { row.push(val); val = ''; }
+      else if (c === '\r' || c === '\n') {
+        if (c === '\r' && text[i+1] === '\n') i++;
+        row.push(val); val = '';
+        if (row.some(x => x.trim())) rows.push(row);
         row = [];
-      } else value += ch;
+      } else val += c;
     }
-    if (value !== '' || row.length) { row.push(value); rows.push(row); }
-    if (!rows.length) return [];
-    const headers = rows.shift().map(s => s.trim().toLowerCase().replaceAll(' ', '_'));
-    return rows.map(cells => Object.fromEntries(headers.map((h,i) => [h, (cells[i] || '').trim()])));
+    if (quoted) throw Error('CSV has an unclosed quoted field.');
+    if (val || row.length) { row.push(val); rows.push(row); }
+    if (!rows.length) throw Error('This CSV is empty.');
+    const headers = rows.shift().map(keyFromHeader);
+    if (!headers.some(Boolean)) throw Error('No CSV header row found.');
+    return rows.map(cells => Object.fromEntries(headers.map((k, i) => [k, (cells[i] || '').trim()])));
   }
-  function isRemote(job) { return /\bremote\b/i.test(job.work_mode) && !/not verified|not specified/i.test(job.work_mode); }
-  function isHealthcare(job) { return /^(yes|adjacent)/i.test(job.healthcare) || /health|medtech|biotech|pharma/i.test(job.industry); }
-  function hasCloud(job, cloud) {
-    const s = [job.skills, job.role].join(' ').toLowerCase();
-    if (cloud === 'aws') return /\baws\b|amazon|\beks\b|\becs\b|\bec2\b|cloudformation/.test(s);
-    return /\bazure\b|\baks\b|microsoft/.test(s);
+  function exportCSV(items) {
+    if (!items.length) { notice('No records to export yet'); return; }
+    const columns = [...new Set(items.flatMap(x => Object.keys(x)))];
+    const quote = s => { const v = String(s ?? ''); return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+    return [columns.map(quote).join(','), ...items.map(row => columns.map(c => quote(row[c])).join(','))].join('\r\n');
   }
-  function safeHttp(url) { try { const u = new URL(url); return ['https:','http:'].includes(u.protocol) ? u.href : ''; } catch { return ''; } }
-  function initials(name) { return name.split(/\s+/).filter(x=>/\w/.test(x)).slice(0,2).map(x=>x[0].toUpperCase()).join(''); }
-  function node(tag, className, text) { const n = document.createElement(tag); if(className)n.className=className; if(text !== undefined)n.textContent=text; return n; }
-  function dateLabel(v) { if (!/^\d{4}-\d{2}-\d{2}$/.test(v || '')) return 'Date not available'; const [y,m,d]=v.split('-').map(Number);return new Date(y,m-1,d).toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'}); }
-  function buildCard(job, index) {
-    const card=node('article','job-card'); card.style.setProperty('--card-index', String(Math.min(index,20)));
-    const top=node('div','job-card-top'); const logo=node('div','company-monogram',initials(job.company));
-    const meta=node('div','company-meta');meta.append(node('span','company-name',job.company),node('span','company-industry',job.industry || 'Industry unspecified'));
-    top.append(logo,meta); const score=node('div','match-score');score.append(node('strong','',job.score || '—'),node('span','','FIT / 100'));top.append(score);card.append(top);
-    card.append(node('h3','job-title',job.role || 'Role not specified'));
-    const details=node('div','job-details');for(const [icon,txt] of [['⌖',job.location || 'Location unspecified'],['◷',job.experience || 'Experience unspecified'],['◌',job.work_mode || 'Work arrangement unspecified']]){const d=node('span','detail-line');d.append(node('span','detail-icon',icon),node('span','',txt));details.append(d);}card.append(details);
-    const tags=node('div','tag-list'); if(hasCloud(job,'aws'))tags.append(node('span','tag tag-cloud','AWS'));if(hasCloud(job,'azure'))tags.append(node('span','tag tag-cloud','Azure'));if(isHealthcare(job))tags.append(node('span','tag tag-health','Healthcare'));
-    const extras=(job.skills || '').split(';').map(x=>x.trim()).filter(x=>x && !/^(aws|azure|aks|ecs|ec2|amazon)/i.test(x)).slice(0,3);extras.forEach(s=>tags.append(node('span','tag',s)));card.append(tags);
-    const foot=node('div','job-foot');const when=node('div','job-when');when.append(node('span','',`Discovered ${dateLabel(job.discovered_at)}`),node('small','','Listing availability not independently confirmed'));
-    const href=safeHttp(job.apply_url);const link=node('a','apply-link',href?'View role ↗':'Link unavailable');link.href=href || '#';if(href){link.target='_blank';link.rel='noopener noreferrer';}else{link.setAttribute('aria-disabled','true');link.addEventListener('click',e=>e.preventDefault())}foot.append(when,link);card.append(foot);return card;
+  function download(name, text, mime = 'text/csv;charset=utf-8') {
+    const blob = new Blob(['\uFEFF', text], {type: mime}); const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 7000);
   }
-  function display() {
-    const q=state.query.toLowerCase(); let jobs=state.all.filter(job=>{
-      if(q && ![job.company,job.role,job.skills,job.industry,job.location,job.experience].join(' ').toLowerCase().includes(q))return false;
-      if(state.filter==='aws' && !hasCloud(job,'aws'))return false;
-      if(state.filter==='azure' && !hasCloud(job,'azure'))return false;
-      if(state.filter==='remote' && !isRemote(job))return false;
-      if(state.filter==='healthcare' && !isHealthcare(job))return false;
+  function hydrate() {
+    try {
+      const raw = sessionStorage.getItem(SESSION) || localStorage.getItem(KEY);
+      if (!raw) return;
+      const obj = JSON.parse(raw);
+      for (const section of ['applications', 'startups', 'referrals', 'activity']) if (Array.isArray(obj[section])) state[section] = obj[section];
+      if (Array.isArray(obj.jobs)) state.jobs = obj.jobs;
+      state.persist = !!localStorage.getItem(KEY);
+    } catch (err) { console.warn('Private local data could not be loaded', err); }
+  }
+  function save() {
+    const data = JSON.stringify(Object.fromEntries(['applications', 'startups', 'referrals', 'activity', 'jobs'].map(k => [k, state[k]])));
+    try {
+      sessionStorage.setItem(SESSION, data);
+      if (state.persist) localStorage.setItem(KEY, data);
+      else localStorage.removeItem(KEY);
+    } catch { notice('Browser storage unavailable. Export a CSV backup.'); }
+  }
+  function view(name) {
+    if (!titles[name]) return;
+    state.view = name;
+    $$('.view').forEach(x => x.classList.toggle('active', x.id === `view-${name}`));
+    $$('.nav-link').forEach(x => x.classList.toggle('active', x.dataset.view === name));
+    $('#breadcrumb-title').textContent = titles[name];
+    $('#sidebar').classList.remove('open');
+    history.replaceState({}, '', `#${name}`);
+    render();
+  }
+  function statusType(status) {
+    const s = String(status || '').toLowerCase();
+    if (/offer|under review|interview invited|accepted/.test(s)) return 'good';
+    if (/reject|closed|mismatch|no matching/.test(s)) return 'bad';
+    if (/request|pending|screen|interview/.test(s)) return 'warn';
+    return '';
+  }
+  function statusPill(s) { return `<span class="status-pill ${statusType(s)}">${safeText(s || 'Unknown')}</span>`; }
+  function isRemote(j) { return /remote/i.test(j.work_mode || '') && !/not verified|not specified/i.test(j.work_mode || ''); }
+  function hasCloud(j, which) {
+    const s = `${j.skills || ''} ${j.role || ''}`.toLowerCase();
+    return which === 'aws' ? /\baws\b|\beks\b|\becs\b|\bec2\b|amazon|cloudformation/.test(s) : /azure|\baks\b|microsoft/.test(s);
+  }
+  function isHealthcare(j) { return /^(yes|adjacent)/i.test(j.healthcare || '') || /health|medtech|biotech|pharma|insurance/i.test(j.industry || ''); }
+  function isOpen(a) { return !/reject|closed|mismatch|no matching|withdraw/i.test(a.status || ''); }
+  function isInterview(a) { return /interview|screen|technical/i.test(a.status || '') || /interview/i.test(a.notes || ''); }
+  function needsAttention(a) {
+    return isOpen(a) && /follow|reply|respond|submit|fill|review|confirm|request|schedule|await|call|form|details/i.test(a.next_action || '') && !/no action|none|await recruitment decision/i.test(a.next_action || '');
+  }
+  function tile(label, value, sub, icon, primary = false) { return `<div class="stat-card ${primary ? 'primary' : ''}"><span class="stat-label">${safeText(label)}</span><span class="stat-icon">${icon}</span><div class="stat-value">${safeText(value)}</div><div class="stat-desc">${safeText(sub)}</div></div>`; }
+  function smallTile(label, num) { return `<div class="mini-stat"><span>${safeText(label)}</span><strong>${safeText(num)}</strong></div>`; }
+  function renderOverview() {
+    const apps = state.applications, jobs = state.jobs;
+    const offers = apps.filter(x => /offer/i.test(x.status || '')).length;
+    const interviews = apps.filter(isInterview).length;
+    const attention = apps.filter(needsAttention);
+    $('#overview-stats').innerHTML = tile('TRACKED JOB LEADS', jobs.length, 'Discoveries from your CSV feed', '↗', true) + tile('RECRUITMENT CASES', apps.length, 'Applications and recruiter contacts', '▤') + tile('INTERVIEW SIGNALS', interviews, 'Cases with interview activity', '◉') + tile('OFFERS RECEIVED', offers, 'Based on imported statuses', '✳');
+    const stageGroups = [
+      ['Offers', apps.filter(x => /offer/i.test(x.status || '')).length, 'dark'],
+      ['Interview stage', apps.filter(x => /interview|screen/i.test(x.status || '')).length, ''],
+      ['Under review', apps.filter(x => /under review|applied/i.test(x.status || '')).length, 'blue'],
+      ['Details / follow-up', apps.filter(x => /request|pending|acknowledge|registration/i.test(x.status || '')).length, 'gold'],
+      ['Closed / not selected', apps.filter(x => /reject|closed|mismatch|no matching/i.test(x.status || '')).length, '']
+    ];
+    const biggest = Math.max(1, ...stageGroups.map(x => x[1]));
+    $('#stage-chart').innerHTML = apps.length ? stageGroups.map(([name, count, color]) => `<div class="bar-line"><span class="bar-label">${name}</span><div class="bar-track"><div class="bar-fill ${color}" style="width:${Math.max(0, count / biggest * 100)}%"></div></div><span class="bar-count">${count}</span></div>`).join('') : emptyMini('Import your Application Tracker CSV to see your pipeline stages.');
+    const awsOnly = jobs.filter(x => hasCloud(x, 'aws') && !hasCloud(x, 'azure')).length;
+    const both = jobs.filter(x => hasCloud(x, 'aws') && hasCloud(x, 'azure')).length;
+    const azureOnly = jobs.filter(x => hasCloud(x, 'azure') && !hasCloud(x, 'aws')).length;
+    const other = Math.max(0, jobs.length - awsOnly - both - azureOnly);
+    const total = Math.max(1, jobs.length);
+    const slice = [awsOnly, azureOnly, both, other]; let last = 0;
+    const colors = ['#254d3d', '#a7d39e', '#dabb83', '#e4eae1'];
+    const gradient = slice.map((n, i) => { const start = last; last += n / total * 100; return `${colors[i]} ${start}% ${last}%`; }).join(',');
+    $('#cloud-chart').innerHTML = `<div class="donut-layout"><div class="donut" style="background:conic-gradient(${gradient})"><div class="donut-hole"><strong>${jobs.length}</strong><small>job leads</small></div></div><div class="legend">${[['AWS only', awsOnly], ['Azure only', azureOnly], ['Multi-cloud', both], ['Other / unknown', other]].map(([k, n], i) => `<div class="legend-item"><span class="legend-color" style="background:${colors[i]}"></span>${k}<strong>${n}</strong></div>`).join('')}</div></div>`;
+    $('#welcome-strip').style.display = apps.length ? 'none' : 'flex';
+    $('#action-list').innerHTML = attention.length ? attention.slice(0, 5).map(a => `<div class="list-entry"><span class="entry-icon">${safeText(initials(a.company))}</span><span class="entry-main"><strong>${safeText(a.company)}</strong><small>${safeText(a.next_action || a.role)}</small></span>${statusPill(a.status)}</div>`).join('') : emptyMini(apps.length ? 'No actionable follow-ups detected in the imported records.' : 'Private applications will appear here after import.');
+    $('#featured-jobs').innerHTML = jobs.length ? [...jobs].sort((a,b) => Number(b.score||0)-Number(a.score||0)).slice(0, 5).map(j => `<div class="list-entry"><span class="entry-icon">${safeText(initials(j.company))}</span><span class="entry-main"><strong>${safeText(j.role)}</strong><small>${safeText(j.company)} · ${safeText(j.location)}</small></span><span class="entry-side">${safeText(j.score || '?')}/100</span></div>`).join('') : emptyMini('Import your public job leads CSV.');
+  }
+  function emptyMini(str) { return `<div class="empty-mini">${safeText(str)}</div>`; }
+  function emptyDataset(name) { return `<div class="empty-data"><div class="empty-icon">✳</div><strong>No ${safeText(name)} imported yet</strong><p>Export the matching tab as a CSV from your private Google Sheet and import it here. The site does not upload your file anywhere.</p><button class="btn btn-primary" data-open-import>↑ Import CSV</button></div>`; }
+  function renderJobs() {
+    const jobs = state.jobs, remote = jobs.filter(isRemote).length, health = jobs.filter(isHealthcare).length;
+    $('#job-stats').innerHTML = smallTile('TOTAL JOB LEADS', jobs.length) + smallTile('AWS ROLES', jobs.filter(j => hasCloud(j, 'aws')).length) + smallTile('AZURE ROLES', jobs.filter(j => hasCloud(j, 'azure')).length) + smallTile('REMOTE / HEALTHCARE', `${remote} / ${health}`);
+    const q = $('#jobs-search').value.toLowerCase().trim(), filter = $('#jobs-filter').value;
+    let list = jobs.filter(j => {
+      if (q && !Object.values(j).join(' ').toLowerCase().includes(q)) return false;
+      if (filter === 'aws') return hasCloud(j, 'aws');
+      if (filter === 'azure') return hasCloud(j, 'azure');
+      if (filter === 'remote') return isRemote(j);
+      if (filter === 'healthcare') return isHealthcare(j);
       return true;
     });
-    if(state.sort==='company')jobs.sort((a,b)=>a.company.localeCompare(b.company));
-    else if(state.sort==='newest')jobs.sort((a,b)=>(b.discovered_at||'').localeCompare(a.discovered_at||'') || Number(b.score)-Number(a.score));
-    else jobs.sort((a,b)=>Number(b.score)-Number(a.score)||a.company.localeCompare(b.company));
-    el.grid.replaceChildren(...jobs.map(buildCard)); el.empty.hidden=jobs.length>0;el.count.textContent=`${jobs.length} ${jobs.length===1?'opportunity':'opportunities'} found`;
+    const sort = $('#jobs-sort').value;
+    list.sort((a,b) => sort === 'company' ? (a.company||'').localeCompare(b.company||'') : sort === 'newest' ? (b.discovered_at||'').localeCompare(a.discovered_at||'') : Number(b.score||0)-Number(a.score||0));
+    $('#jobs-result-count').textContent = `${list.length} OF ${jobs.length} OPPORTUNITIES`;
+    $('#jobs-list').innerHTML = list.length ? list.map(j => {
+      const url = safeUrl(j.apply_url || j.source_url);
+      const tags = [j.experience, j.location, j.work_mode].filter(Boolean).filter(v=>!/not verified/i.test(v)).slice(0, 3);
+      return `<article class="job-card"><div class="job-card-head"><div class="company-avatar">${safeText(initials(j.company))}</div><div><div class="job-company">${safeText(j.company)}</div><div class="job-role">${safeText(j.role)}</div></div></div><div class="job-tags">${tags.map(t=>`<span class="tag">${safeText(t)}</span>`).join('')}${isHealthcare(j)?'<span class="tag green">Healthcare</span>':''}</div><div class="job-company" title="${safeText(j.skills)}">${safeText((j.skills||'Skills unavailable').slice(0,110))}</div><div class="job-foot"><span class="job-fit"><strong>${safeText(j.score||'—')}/100</strong> estimated fit</span>${url?`<a class="apply-link" href="${safeText(url)}" target="_blank" rel="noopener noreferrer">View original ↗</a>`:'<span class="tag">Link unavailable</span>'}</div></article>`;
+    }).join('') : emptyMini(jobs.length ? 'No results match these filters.' : 'No job leads loaded.');
   }
-  function setFilter(f) {state.filter=f;document.querySelectorAll('[data-filter]').forEach(b=>{const selected=b.dataset.filter===f;b.classList.toggle('selected',selected);b.setAttribute('aria-pressed',String(selected))});display();}
-  $('#quick-filters').addEventListener('click',e=>{const b=e.target.closest('[data-filter]');if(b)setFilter(b.dataset.filter)});
-  $('#search').addEventListener('input',e=>{state.query=e.target.value.trim();display()});
-  $('#sort').addEventListener('change',e=>{state.sort=e.target.value;display()});
-  $('#reset-btn').addEventListener('click',()=>{$('#search').value='';state.query='';setFilter('all')});
-  document.addEventListener('keydown',e=>{if(e.key==='/'&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)){e.preventDefault();$('#search').focus();}});
-  async function load() {
-    const csvUrl=config.csvUrl || './data/jobs.csv';const fallback=config.fallbackCsvUrl || './data/jobs.csv';
-    let content='',usedFallback=false;
-    try{const r=await fetch(csvUrl,{cache:'no-store'});if(!r.ok)throw Error(`HTTP ${r.status}`);content=await r.text();}
-    catch(err){if(csvUrl===fallback)throw err;const r=await fetch(fallback);if(!r.ok)throw Error('Cannot read public or fallback CSV');content=await r.text();usedFallback=true;}
-    state.all=parseCSV(content).filter(j=>j.company&&j.role&&safeHttp(j.apply_url));
-    $('#metric-total').textContent=String(state.all.length).padStart(2,'0');
-    $('#metric-cloud').textContent=String(state.all.filter(j=>hasCloud(j,'aws')||hasCloud(j,'azure')).length).padStart(2,'0');
-    $('#metric-remote').textContent=String(state.all.filter(isRemote).length).padStart(2,'0');
-    const latest=[...state.all].map(j=>j.discovered_at).sort().at(-1);$('#metric-date').textContent=latest?dateLabel(latest):'Not available';
-    el.status.replaceChildren(node('span','status-indicator'),document.createTextNode(usedFallback?'Snapshot loaded':'Public dataset loaded'));
-    display();
+  function renderApplications() {
+    const all = state.applications;
+    $('#application-stats').innerHTML = smallTile('TOTAL CASES', all.length) + smallTile('ACTIVE CASES', all.filter(isOpen).length) + smallTile('INTERVIEW SIGNALS', all.filter(isInterview).length) + smallTile('OFFERS', all.filter(a=>/offer/i.test(a.status||'')).length);
+    const filter = $('#applications-filter'); const current = filter.value;
+    filter.innerHTML = '<option value="all">All statuses</option>' + [...new Set(all.map(a=>a.status).filter(Boolean))].sort().map(s=>`<option value="${safeText(s)}">${safeText(s)}</option>`).join('');
+    filter.value = [...filter.options].some(o=>o.value===current) ? current : 'all';
+    const q = $('#applications-search').value.toLowerCase().trim();
+    const list = all.filter(a => (filter.value==='all'||a.status===filter.value) && (!q || Object.values(a).join(' ').toLowerCase().includes(q))).sort((a,b)=>(b.applied_at||'').localeCompare(a.applied_at||''));
+    $('#applications-result-count').textContent = `${list.length} OF ${all.length} RECRUITMENT CASES`;
+    $('#applications-list').innerHTML = list.length ? list.map(a=>{
+      const id = all.indexOf(a); const link = safeUrl(a.apply_url);
+      return `<tr><td><div class="table-primary">${safeText(a.company||'Unknown')}</div><div class="table-secondary">${safeText(a.role||'Unspecified role')}</div></td><td>${statusPill(a.status)}</td><td>${safeText(fmt(a.applied_at))}</td><td><div class="action-text">${safeText(a.next_action||'—')}</div></td><td><div class="row-actions"><button class="icon-btn" data-edit-index="${id}" title="View or edit" aria-label="Edit application">✎</button>${link?`<a class="icon-btn" href="${safeText(link)}" target="_blank" rel="noopener noreferrer" aria-label="View listing">↗</a>`:''}<button class="icon-btn danger" data-delete-index="${id}" title="Delete local record" aria-label="Delete record">×</button></div></td></tr>`;
+    }).join('') : `<tr><td colspan="5">${emptyDataset('applications')}</td></tr>`;
   }
-  load().catch(err=>{console.error(err);el.status.textContent='Dataset unavailable';el.count.textContent='Unable to load job data';el.grid.replaceChildren();el.empty.hidden=false;el.empty.querySelector('h3').textContent='Could not read the CSV feed';el.empty.querySelector('p').textContent='Open via a static web server or check the configured public CSV URL.';$('#metric-total').textContent='—';});
+  function renderStartups() {
+    const arr=state.startups;
+    $('#startup-stats').innerHTML=smallTile('STARTUPS TRACKED',arr.length)+smallTile('HEALTHCARE / MEDTECH',arr.filter(isHealthcare).length)+smallTile('FUNDING SIGNALS',arr.filter(x=>x.funding_round||x.funding_date).length)+smallTile('DIRECT JOB LINKS',arr.filter(x=>safeUrl(x.apply_url)).length);
+    const q=$('#startups-search').value.trim().toLowerCase();const list=arr.filter(x=>!q||Object.values(x).join(' ').toLowerCase().includes(q));
+    $('#startups-list').innerHTML=list.length?list.map(x=>`<article class="detail-item"><div class="detail-head"><div><h3>${safeText(x.company)}</h3><p>${safeText(x.sector||'Sector not specified')} · ${safeText(x.role||'Role unverified')}</p></div>${x.match_score||x.score?`<span class="status-pill good">${safeText(x.match_score||x.score)}/100 fit</span>`:''}</div><div class="detail-meta">${[x.funding_round,x.funding_date,x.experience,x.healthcare].filter(Boolean).map(t=>`<span class="tag">${safeText(t)}</span>`).join('')}</div><p>${safeText(x.hiring_evidence||x.verification||'Hiring evidence not provided')}</p><div class="detail-foot"><span class="table-secondary">Source information from your imported sheet</span>${safeUrl(x.apply_url||x.source_url)?`<a class="apply-link" href="${safeText(safeUrl(x.apply_url||x.source_url))}" target="_blank" rel="noopener noreferrer">View source ↗</a>`:''}</div></article>`).join(''):emptyDataset('startup leads');
+  }
+  function renderReferrals() {
+    const arr=state.referrals;
+    $('#referral-stats').innerHTML=smallTile('REFERRAL LEADS',arr.length)+smallTile('CONTACTED',arr.filter(x=>/^(yes|true|contacted)$/i.test(x.contacted||'')).length)+smallTile('REPLIES RECORDED',arr.filter(x=>x.reply).length)+smallTile('HIGH PRIORITY',arr.filter(x=>/high|urgent/i.test(x.priority||'')).length);
+    const q=$('#referrals-search').value.trim().toLowerCase();const list=arr.filter(x=>!q||Object.values(x).join(' ').toLowerCase().includes(q));
+    $('#referrals-list').innerHTML=list.length?list.map(x=>`<article class="detail-item"><div class="detail-head"><div><h3>${safeText(x.company)}</h3><p>${safeText(x.role||'Role unspecified')}</p></div>${statusPill(x.priority||'Unprioritized')}</div><div class="detail-meta"><span class="tag">${safeText(x.referral_channel||'Referral channel unknown')}</span>${x.potential_referrer?`<span class="tag">${safeText(x.potential_referrer)}</span>`:''}${x.contacted?`<span class="tag">Contacted: ${safeText(x.contacted)}</span>`:''}</div><p>${safeText(x.reply||x.verification||'No outreach outcome recorded')}</p><div class="detail-foot"><span class="table-secondary">${safeText(x.relationship||'')}</span>${safeUrl(x.apply_url||x.public_profile_url)?`<a class="apply-link" href="${safeText(safeUrl(x.apply_url||x.public_profile_url))}" target="_blank" rel="noopener noreferrer">Open link ↗</a>`:''}</div></article>`).join(''):emptyDataset('referral leads');
+  }
+  function renderActivity() {
+    const arr=state.activity;
+    $('#activity-stats').innerHTML=smallTile('RUNS IMPORTED',arr.length)+smallTile('COMPLETED',arr.filter(x=>/completed|success/i.test(x.status||'')).length)+smallTile('FAILED',arr.filter(x=>/fail|error/i.test(x.status||'')).length)+smallTile('RECORDS DISCOVERED',arr.reduce((s,x)=>s+(Number(x.new_records)||0),0));
+    $('#activity-list').innerHTML=arr.length?[...arr].reverse().map(x=>`<tr><td>${safeText(fmt(x.run_time))}</td><td><span class="table-primary">${safeText(x.task||'—')}</span></td><td>${statusPill(x.status)}</td><td>${safeText(x.new_records||'0')}</td><td><span class="action-text">${safeText(x.notes||x.errors||'—')}</span></td></tr>`).join(''):`<tr><td colspan="5">${emptyDataset('run logs')}</td></tr>`;
+  }
+  function render() {
+    $('#nav-jobs').textContent=state.jobs.length;$('#nav-applications').textContent=state.applications.length;
+    $('#nav-startups').textContent=state.startups.length;$('#nav-referrals').textContent=state.referrals.length;
+    if(state.view==='overview')renderOverview();
+    if(state.view==='jobs')renderJobs();
+    if(state.view==='applications')renderApplications();
+    if(state.view==='startups')renderStartups();
+    if(state.view==='referrals')renderReferrals();
+    if(state.view==='activity')renderActivity();
+  }
+  function openImport(section='applications') {
+    $('#import-dataset').value=section;$('#csv-file').value='';$('#file-label').textContent='Select a .csv export from Google Sheets';$('#import-message').textContent='';$('#remember-data').checked=state.persist;$('#import-dialog').showModal();
+  }
+  function openApplication(index = null) {
+    const form=$('#application-form');form.reset();$('#application-form-title').textContent=index===null?'Add application':'Edit application';
+    if(index!==null){const app=state.applications[index];if(!app)return;const statusSelect=$('#form-status');if(app.status && ![...statusSelect.options].some(o=>o.value===app.status)){const opt=document.createElement('option');opt.value=app.status;opt.textContent=app.status;statusSelect.append(opt);}for(const element of form.elements){if(element.name&&app[element.name]!==undefined)element.value=app[element.name]||'';}$('#form-application-id').value=String(index);}else $('#form-application-id').value='';
+    $('#application-dialog').showModal();
+  }
+  async function handleImport(e) {
+    e.preventDefault();const file=$('#csv-file').files[0];const dataset=$('#import-dataset').value;
+    if(!file){$('#import-message').textContent='Select a CSV file first.';return;}
+    if(file.size>7*1024*1024){$('#import-message').textContent='CSV exceeds 7 MB. Export a smaller file.';return;}
+    try {
+      const csv=await file.text();const rows=parseCSV(csv);if(!rows.length)throw Error('No data rows were found.');
+      const needed=schemas[dataset];if(!needed.every(k=>k in rows[0]))throw Error(`Wrong CSV headers. Expected: ${needed.join(', ')}. Export the correct Google Sheets tab.`);
+      const clean=rows.filter(x=>Object.values(x).some(v=>v));
+      if(dataset==='jobs'){
+        const map=new Map(state.jobs.map(j=>[(j.apply_url||`${j.company}|${j.role}`).toLowerCase(),j]));
+        for(const j of clean)map.set((j.apply_url||`${j.company}|${j.role}`).toLowerCase(),j);
+        state.jobs=[...map.values()];
+      }else if(dataset==='applications'){
+        const map=new Map(state.applications.map(j=>[j.application_id||`${j.company}|${j.role}|${j.applied_at}`,j]));
+        for(const j of clean)map.set(j.application_id||`${j.company}|${j.role}|${j.applied_at}`,j);
+        state.applications=[...map.values()];
+      }else state[dataset]=clean;
+      state.persist=$('#remember-data').checked;save();$('#import-dialog').close();render();notice(`${clean.length} ${dataset} records imported locally`);
+    } catch(err) {$('#import-message').textContent=err.message||'CSV import failed.';}
+  }
+  function applicationSubmit(e){
+    e.preventDefault();const form=e.currentTarget, f=new FormData(form), obj=Object.fromEntries(f.entries());const raw=$('#form-application-id').value;
+    if(raw!==''){
+      const old=state.applications[Number(raw)];state.applications[Number(raw)]={...old,...obj,application_id:old.application_id};
+    }else{
+      obj.application_id=`manual-${Date.now()}`;obj.last_checked=new Date().toISOString().slice(0,10);
+      state.applications.push(obj);
+    }
+    save();$('#application-dialog').close();render();notice('Application saved in this browser');
+  }
+  function attach() {
+    $$('.nav-link,[data-view]').forEach(b=>b.addEventListener('click',e=>{e.preventDefault();view(b.dataset.view);}));
+    $$('[data-goto]').forEach(b=>b.addEventListener('click',()=>view(b.dataset.goto)));
+    $('#menu-toggle').addEventListener('click',()=>$('#sidebar').classList.toggle('open'));
+    [['#import-sidebar','applications'],['#import-top','applications'],['#welcome-import','applications'],['#import-applications','applications'],['#import-startups','startups'],['#import-referrals','referrals'],['#import-logs','activity']].forEach(([id,section])=>$(id).addEventListener('click',()=>openImport(section)));
+    document.addEventListener('click',e=>{
+      const importBtn=e.target.closest('[data-open-import]');if(importBtn)openImport(state.view==='overview'?'applications':state.view);
+      const edit=e.target.closest('[data-edit-index]');if(edit)openApplication(Number(edit.dataset.editIndex));
+      const del=e.target.closest('[data-delete-index]');if(del){const index=Number(del.dataset.deleteIndex);const a=state.applications[index];if(a&&confirm(`Delete ${a.company}'s local application record? This does not change Google Sheets.`)){state.applications.splice(index,1);save();render();notice('Local application deleted');}}
+      if(e.target.closest('[data-close-dialog]'))e.target.closest('dialog').close();
+    });
+    $('#csv-file').addEventListener('change',e=>$('#file-label').textContent=e.target.files[0]?.name||'Select a .csv export from Google Sheets');
+    $('#import-form').addEventListener('submit',handleImport);
+    $('#add-application').addEventListener('click',()=>openApplication());
+    $('#application-form').addEventListener('submit',applicationSubmit);
+    ['#jobs-search','#jobs-filter','#jobs-sort'].forEach(k=>$(k).addEventListener('input',renderJobs));
+    ['#applications-search','#applications-filter'].forEach(k=>$(k).addEventListener('input',renderApplications));
+    $('#startups-search').addEventListener('input',renderStartups);
+    $('#referrals-search').addEventListener('input',renderReferrals);
+    $('#export-applications').addEventListener('click',()=>{const csv=exportCSV(state.applications);if(csv)download(`job-manager-applications-${new Date().toISOString().slice(0,10)}.csv`,csv);});
+    $('#export-overview').addEventListener('click',()=>{
+      const data=Object.fromEntries(['jobs','applications','startups','referrals','activity'].map(k=>[k,state[k]]));
+      download(`job-manager-private-backup-${new Date().toISOString().slice(0,10)}.json`,JSON.stringify(data,null,2),'application/json');
+    });
+    window.addEventListener('hashchange',()=>{const x=location.hash.slice(1);if(titles[x])view(x);});
+  }
+  async function initialize() {
+    hydrate();attach();
+    $('#today-label').textContent=new Date().toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short',year:'numeric'});
+    if(config.githubUrl)$('#github-link').href=config.githubUrl;
+    const savedJobs=state.jobs.length>0;
+    try{
+      const response=await fetch(config.publicJobsCsv||'./data/jobs.csv',{cache:'no-store'});
+      if(!response.ok)throw Error(`Public CSV unavailable: ${response.status}`);
+      const publicJobs=parseCSV(await response.text());
+      if(!savedJobs)state.jobs=publicJobs;
+      else{
+        const map=new Map(publicJobs.map(j=>[(j.apply_url||`${j.company}|${j.role}`).toLowerCase(),j]));
+        for(const j of state.jobs)map.set((j.apply_url||`${j.company}|${j.role}`).toLowerCase(),j);
+        state.jobs=[...map.values()];
+      }
+    }catch(e){console.warn(e);notice('Public job feed unavailable; private records still work.');}
+    view(titles[location.hash.slice(1)]?location.hash.slice(1):'overview');
+  }
+  initialize();
 })();
