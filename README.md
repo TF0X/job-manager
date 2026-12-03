@@ -53,3 +53,13 @@ The workflow at `.github/workflows/pages.yml` uploads the static repository. In 
 The private Google Sheet is still the source of truth for your application tracking. This site deliberately does **not** claim automatic sync to private Apps/Sheets or modify your Google Sheet. Real-time private sync would need authentication and a secure backend or a local-only Google OAuth integration, not a public CSV URL.
 
 License: MIT.
+
+## Google Sheets job feed
+
+The static site reads `Fresh Jobs` directly from the workbook's read-only CSV export endpoint:
+
+`https://docs.google.com/spreadsheets/d/1oa2mGF_USys7FafmMhh-1FncQSVpSFc2OLXMUbFbPr0/export?format=csv&gid=0`
+
+If that endpoint cannot be fetched anonymously (privacy settings, cross-origin restrictions, or an unpublished sheet), the site uses the included `data/jobs.csv` snapshot. The UI displays the source in its header. The Google Sheets URL is hardcoded in `config.js`.
+
+**Security:** This Google Sheets file also contains personal `Application Tracker` data. Do not make the whole workbook public to make the Fresh Jobs feed work; sharing an entire spreadsheet publicly may expose its other tabs. For a truly public live feed, copy only sanitized jobs into a separate public spreadsheet or publish just the safe data to a standalone CSV. Applications are local-only CSV imports.
