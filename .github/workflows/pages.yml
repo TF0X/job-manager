@@ -21,6 +21,27 @@ jobs:
         uses: actions/checkout@v4
       - name: Configure Pages
         uses: actions/configure-pages@v5
+      - name: Add Google OAuth client ID to deployment
+        env:
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          client_id = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+          if not client_id:
+              raise SystemExit("Set the GOOGLE_OAUTH_CLIENT_ID GitHub Actions secret before deploying.")
+
+          config = Path("config.js")
+          source = config.read_text()
+          marker = "googleClientId: '',"
+          if source.count(marker) != 1:
+              raise SystemExit("Expected exactly one empty googleClientId in config.js.")
+
+          config.write_text(source.replace(marker, "googleClientId: " + json.dumps(client_id) + ","))
+          PY
       - name: Upload website
         uses: actions/upload-pages-artifact@v3
         with:

@@ -7,6 +7,8 @@
   const SESSION = 'job-manager.session.v2';
   let syncErrors = [];
   let syncing = false;
+  let accessToken = null;
+  let tokenClient = null;
   const state = { jobs: [], applications: [], startups: [], referrals: [], activity: [], view: 'overview', persist: false };
   const titles = { overview: 'Overview', jobs: 'Job explorer', applications: 'Applications', startups: 'Startup radar', referrals: 'Referral radar', activity: 'Activity & logs' };
   const schemas = {
@@ -260,6 +262,7 @@
       if(e.target.closest('[data-close-dialog]'))e.target.closest('dialog').close();
     });
     $('#sync-button').addEventListener('click',syncSheets);
+    $('#google-auth-button').addEventListener('click', () => accessToken ? signOut() : signIn());
     $('#csv-file').addEventListener('change',e=>$('#file-label').textContent=e.target.files[0]?.name||'Select a .csv export from Google Sheets');
     $('#import-form').addEventListener('submit',handleImport);
     $('#add-application').addEventListener('click',()=>openApplication());
@@ -286,6 +289,64 @@
     if (!required.every(k => k in rows[0])) throw Error('Unexpected columns or Google login response');
     return rows.filter(x => Object.values(x).some(v => v));
   }
+  function updateAuthButton() {
+    const button = $('#google-auth-button');
+    button.textContent = accessToken ? 'Sign out of Google' : 'Sign in with Google';
+    button.title = accessToken ? 'Disconnect Google Sheets' : 'Allow read-only access to your Google Sheet';
+    button.disabled = !accessToken && !config.googleClientId;
+  }
+  function googleClient() {
+    if (!config.googleClientId) throw Error('Set googleClientId in config.js to enable Google sign-in.');
+    if (!window.google?.accounts?.oauth2) throw Error('Google sign-in could not load. Check your connection or browser blockers.');
+    if (!tokenClient) tokenClient = google.accounts.oauth2.initTokenClient({
+      client_id: config.googleClientId,
+      scope: 'https://www.googleapis.com/auth/spreadsheets.readonly',
+      callback: () => {}
+    });
+    return tokenClient;
+  }
+  function signIn() {
+    try {
+      const client = googleClient();
+      client.callback = response => {
+        if (response.error || !response.access_token) {
+          notice('Google sign-in failed: ' + (response.error || 'no access token'));
+          return;
+        }
+        accessToken = response.access_token;
+        updateAuthButton();
+        syncSheets();
+      };
+      client.requestAccessToken({ prompt: '' });
+    } catch (error) { notice(error.message); }
+  }
+  function signOut() {
+    if (accessToken && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(accessToken, () => {});
+    accessToken = null;
+    updateAuthButton();
+    syncSheets();
+  }
+  async function fetchPrivateSheet(dataset) {
+    const sheetId = new URL(config.sheetUrl).pathname.match(/\/spreadsheets\/d\/([^/]+)/)?.[1];
+    const tab = config.sheetTabs?.[dataset];
+    if (!sheetId || !tab) throw Error('Sheet ID or tab name is missing in config.js');
+    const range = encodeURIComponent("'" + tab.replace(/'/g, "''") + "'");
+    const url = 'https://sheets.googleapis.com/v4/spreadsheets/' + encodeURIComponent(sheetId) + '/values/' + range;
+    const response = await fetch(url, { headers: { Authorization: 'Bearer ' + accessToken }, cache: 'no-store' });
+    if (!response.ok) {
+      if (response.status === 401) { accessToken = null; updateAuthButton(); }
+      throw Error('Google Sheets API HTTP ' + response.status);
+    }
+    const values = (await response.json()).values || [];
+    if (!values.length) return [];
+    const csv = values.map(row => row.map(value => {
+      const v = String(value ?? '');
+      return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+    }).join(',')).join('\n');
+    const rows = parseCSV(csv);
+    if (rows.length && !schemas[dataset].every(key => key in rows[0])) throw Error('Unexpected columns in ' + tab);
+    return rows.filter(row => Object.values(row).some(Boolean));
+  }
   function mergeApplications(sheetRows) {
     // Keep phone calls/manually entered records that only exist in this browser.
     const localManual = state.applications.filter(a => String(a.application_id || '').startsWith('manual-'));
@@ -301,7 +362,7 @@
     indicator.textContent = 'Syncing Google Sheets';
     const sections = ['jobs','applications','startups','referrals','activity'];
     const sources = config.sources || {};
-    const responses = await Promise.allSettled(sections.map(async key => ({ key, rows: await fetchSheet(key, sources[key]) })));
+    const responses = await Promise.allSettled(sections.map(async key => ({ key, rows: await (accessToken ? fetchPrivateSheet(key) : key === 'jobs' ? fetchSheet(key, sources[key]) : Promise.reject(Error('Sign in with Google to load private data'))) })));
     const errors = []; let loaded = 0;
     for (let i = 0; i < responses.length; i++) {
       const result = responses[i], key = sections[i];
@@ -322,7 +383,7 @@
     indicator.title = errors.length ? errors.join('\n') : 'Read-only Google Sheets data loaded';
     $('#sync-banner').hidden = !errors.length;
     $('#sync-banner-text').textContent = errors.length
-      ? `Some tabs could not load (${errors.join(' · ')}). Google Sheets must allow anonymous read access; a URL alone does not grant it.`
+      ? (accessToken ? `Some tabs could not load (${errors.join(' · ')}). Check Google Sheet access and tab names.` : 'Sign in with Google to load private tabs. Public jobs remain available.')
       : 'All five Google Sheets tabs updated.';
     button.disabled = false; button.textContent = '↻ Refresh data';
     syncing = false;
@@ -330,7 +391,7 @@
     if (loaded) notice(`Updated ${loaded} Google Sheets tabs`);
   }
   async function initialize() {
-    hydrate();attach();
+    hydrate();attach();updateAuthButton();
     $('#today-label').textContent=new Date().toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short',year:'numeric'});
     if(config.githubUrl)$('#github-link').href=config.githubUrl;
     view(titles[location.hash.slice(1)] ? location.hash.slice(1) : 'overview');
