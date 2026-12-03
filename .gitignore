@@ -1,6 +1,8 @@
 .DS_Store
 node_modules/
-.env
-.env.*
-!.env.example
 *.log
+private/
+personal/
+applications.csv
+application-tracker.csv
+exports/private-*
