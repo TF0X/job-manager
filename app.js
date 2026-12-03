@@ -276,19 +276,32 @@
     hydrate();attach();
     $('#today-label').textContent=new Date().toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short',year:'numeric'});
     if(config.githubUrl)$('#github-link').href=config.githubUrl;
-    const savedJobs=state.jobs.length>0;
-    try{
-      const response=await fetch(config.publicJobsCsv||'./data/jobs.csv',{cache:'no-store'});
-      if(!response.ok)throw Error(`Public CSV unavailable: ${response.status}`);
-      const publicJobs=parseCSV(await response.text());
-      if(!savedJobs)state.jobs=publicJobs;
-      else{
-        const map=new Map(publicJobs.map(j=>[(j.apply_url||`${j.company}|${j.role}`).toLowerCase(),j]));
-        for(const j of state.jobs)map.set((j.apply_url||`${j.company}|${j.role}`).toLowerCase(),j);
-        state.jobs=[...map.values()];
-      }
-    }catch(e){console.warn(e);notice('Public job feed unavailable; private records still work.');}
-    view(titles[location.hash.slice(1)]?location.hash.slice(1):'overview');
+    const savedJobs = state.jobs.length > 0;
+    let loaded = false;
+    const sources = [
+      [config.publicJobsCsv, 'Google Sheets · live'],
+      [config.fallbackJobsCsv || './data/jobs.csv', 'GitHub CSV · snapshot']
+    ].filter(([url]) => !!url);
+    for (const [url, label] of sources) {
+      try {
+        const response = await fetch(url, { cache: 'no-store' });
+        if (!response.ok) throw Error(`CSV HTTP ${response.status}`);
+        const publicJobs = parseCSV(await response.text());
+        if (!publicJobs.length || !publicJobs[0].company || !publicJobs[0].role) throw Error('Unexpected CSV columns');
+        if (!savedJobs) state.jobs = publicJobs;
+        else {
+          const map = new Map(publicJobs.map(j => [(j.apply_url || `${j.company}|${j.role}`).toLowerCase(), j]));
+          for (const j of state.jobs) map.set((j.apply_url || `${j.company}|${j.role}`).toLowerCase(), j);
+          state.jobs = [...map.values()];
+        }
+        const indicator = $('#feed-indicator');
+        if (indicator) { indicator.textContent = label; indicator.title = 'Read-only job listing source'; }
+        loaded = true;
+        break;
+      } catch (error) { console.warn(`Unable to load ${label}`, error); }
+    }
+    if (!loaded) notice('Public feed unavailable. Import a job CSV to load listings.');
+    view(titles[location.hash.slice(1)] ? location.hash.slice(1) : 'overview');
   }
   initialize();
 })();
